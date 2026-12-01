@@ -16,7 +16,7 @@ services:
     depends_on:
       - libretranslate
     ports:
-      - "8080:8080"
+      - "8001:8080"
     environment:
       - LIBRETRANSLATE_URL=http://libretranslate:5000/translate
       - TARGET_LANG=fr
