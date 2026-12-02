@@ -1,4 +1,4 @@
-import os, uuid, time, asyncio
+import os, uuid, time, asyncio, html as html_lib
 import httpx
 from fastapi import FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -9,8 +9,9 @@ app = FastAPI()
 
 LT_URL = os.getenv("LIBRETRANSLATE_URL", "http://libretranslate:5000/translate")
 TARGET_LANG = os.getenv("TARGET_LANG", "fr")
-EXPIRY_SECONDS = int(os.getenv("EXPIRY_SECONDS", "86400"))
+EXPIRY_SECONDS = int(os.getenv("EXPIRY_SECONDS", "86400"))  # 24 hours default
 
+# {page_id: {"html": str, "title": str, "url": str, "expires_at": float}}
 TEMP_PAGES = {}
 
 def cleanup_expired():
@@ -19,6 +20,16 @@ def cleanup_expired():
     for pid in expired_ids:
         TEMP_PAGES.pop(pid, None)
 
+@app.get("/", response_class=HTMLResponse)
+async def home(request: Request):
+    cleanup_expired()
+    base_url = str(request.base_url).rstrip("/")
+    now = time.time()
+
+    rows = ""
+    for pid, data in reversed(list(TEMP_PAGES.items())):
+        mins_left = max(1, int((data["expires_at"] - now) // 60))
+        hours_left = mins_left // 60
         rem_mins = mins_left % 60
         time_str = f"{hours_left}h {rem_mins}m" if hours_left > 0 else f"{rem_mins}m"
         share_url = f"{base_url}/view/{pid}"
@@ -75,8 +86,8 @@ async def translate_block(client: httpx.AsyncClient, html_snippet: str) -> str:
     except Exception:
         return html_snippet
 
-@app.post("/translate", response_class=HTMLResponse)
-async def translate_page(request: Request, url: str = Form(...)):
+@app.post("/translate")
+async def translate_page(url: str = Form(...)):
     async with async_playwright() as p:
         browser = await p.chromium.launch()
         page = await browser.new_page()
@@ -111,6 +122,7 @@ async def translate_page(request: Request, url: str = Form(...)):
         "url": url,
         "expires_at": time.time() + EXPIRY_SECONDS
     }
+
     return RedirectResponse(url="/", status_code=303)
 
 @app.post("/delete/{page_id}")
