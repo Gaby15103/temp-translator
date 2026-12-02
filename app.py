@@ -1,7 +1,7 @@
 import os, uuid, time, asyncio
 import httpx
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from playwright.async_api import async_playwright
 from bs4 import BeautifulSoup
 
@@ -9,22 +9,55 @@ app = FastAPI()
 
 LT_URL = os.getenv("LIBRETRANSLATE_URL", "http://libretranslate:5000/translate")
 TARGET_LANG = os.getenv("TARGET_LANG", "fr")
-EXPIRY_SECONDS = int(os.getenv("EXPIRY_SECONDS", "3600"))
+EXPIRY_SECONDS = int(os.getenv("EXPIRY_SECONDS", "86400"))
 
 TEMP_PAGES = {}
 
-@app.get("/", response_class=HTMLResponse)
-async def home():
-    return """
-    <html><body style="font-family:sans-serif;max-width:520px;margin:60px auto;padding:0 15px;">
+def cleanup_expired():
+    now = time.time()
+    expired_ids = [pid for pid, data in TEMP_PAGES.items() if now > data["expires_at"]]
+    for pid in expired_ids:
+        TEMP_PAGES.pop(pid, None)
+
+        rem_mins = mins_left % 60
+        time_str = f"{hours_left}h {rem_mins}m" if hours_left > 0 else f"{rem_mins}m"
+        share_url = f"{base_url}/view/{pid}"
+        safe_title = html_lib.escape(data["title"] or data["url"])
+
+        rows += f"""
+        <div style="border:1px solid #ddd;border-radius:8px;padding:12px;margin-bottom:10px;background:#fafafa;">
+          <div style="font-weight:bold;margin-bottom:4px;">{safe_title}</div>
+          <div style="font-size:12px;color:#666;margin-bottom:8px;word-break:break-all;">{html_lib.escape(data["url"])}</div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <input type="text" value="{share_url}" readonly onclick="this.select()" 
+                   style="flex:1;min-width:200px;padding:6px;font-size:13px;">
+            <a href="/view/{pid}" target="_blank" style="padding:6px 12px;background:#2563eb;color:#fff;text-decoration:none;border-radius:4px;font-size:13px;">Open</a>
+            <form method="post" action="/delete/{pid}" style="margin:0;">
+              <button type="submit" style="padding:6px 12px;background:#dc2626;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px;">Delete</button>
+            </form>
+          </div>
+          <div style="font-size:12px;color:#555;margin-top:6px;">Expires in {time_str}</div>
+        </div>
+        """
+
+    if not rows:
+        rows = "<p style='color:#666;'>No active temporary pages right now.</p>"
+
+    return f"""
+    <html>
+    <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+    <body style="font-family:sans-serif;max-width:640px;margin:40px auto;padding:0 15px;">
       <h2>Temporary Page Translator</h2>
-      <form method="post" action="/translate">
+      <form method="post" action="/translate" style="margin-bottom:30px;">
         <input type="url" name="url" placeholder="https://example.com" required 
-               style="width:100%;padding:12px;margin-bottom:12px;font-size:16px;box-sizing:border-box;">
-        <button type="submit" style="padding:12px 20px;font-size:16px;cursor:pointer;">
-          Translate & Host Temporarily
+               style="width:100%;padding:12px;margin-bottom:10px;font-size:16px;box-sizing:border-box;">
+        <button type="submit" style="padding:12px 20px;font-size:16px;background:#16a34a;color:#fff;border:none;border-radius:6px;cursor:pointer;">
+          Translate & Host (24h)
         </button>
       </form>
+
+      <h3>Active Temporary Pages ({len(TEMP_PAGES)})</h3>
+      {rows}
     </body></html>
     """
 
@@ -49,6 +82,7 @@ async def translate_page(request: Request, url: str = Form(...)):
         page = await browser.new_page()
         await page.goto(url, wait_until="domcontentloaded", timeout=30000)
         await page.wait_for_timeout(1500)
+        title = await page.title()
         html = await page.content()
         await browser.close()
 
@@ -71,23 +105,23 @@ async def translate_page(request: Request, url: str = Form(...)):
                 tag.append(BeautifulSoup(translated_html, "html.parser"))
 
     page_id = str(uuid.uuid4())[:8]
-    TEMP_PAGES[page_id] = (str(soup), time.time() + EXPIRY_SECONDS)
-    share_url = f"{str(request.base_url).rstrip('/')}/view/{page_id}"
+    TEMP_PAGES[page_id] = {
+        "html": str(soup),
+        "title": title,
+        "url": url,
+        "expires_at": time.time() + EXPIRY_SECONDS
+    }
+    return RedirectResponse(url="/", status_code=303)
 
-    return f"""
-    <html><body style="font-family:sans-serif;max-width:520px;margin:60px auto;padding:0 15px;">
-      <h3>Ready! Copy & send this link to your mom:</h3>
-      <p><input type="text" value="{share_url}" readonly onclick="this.select()" 
-                style="width:100%;padding:10px;font-size:16px;box-sizing:border-box;"></p>
-      <p><a href="/view/{page_id}" target="_blank">Preview Translated Page</a></p>
-      <p><small>Automatically expires in {EXPIRY_SECONDS // 60} minutes.</small></p>
-    </body></html>
-    """
+@app.post("/delete/{page_id}")
+async def delete_page(page_id: str):
+    TEMP_PAGES.pop(page_id, None)
+    return RedirectResponse(url="/", status_code=303)
 
 @app.get("/view/{page_id}", response_class=HTMLResponse)
 async def view_page(page_id: str):
+    cleanup_expired()
     data = TEMP_PAGES.get(page_id)
-    if not data or time.time() > data[1]:
-        TEMP_PAGES.pop(page_id, None)
-        return HTMLResponse("<h3>This temporary translated page has expired.</h3>", status_code=404)
-    return HTMLResponse(data[0])
+    if not data:
+        return HTMLResponse("<h3>This temporary translated page has expired or was deleted.</h3>", status_code=404)
+    return HTMLResponse(data["html"])

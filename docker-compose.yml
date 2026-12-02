@@ -20,7 +20,7 @@ services:
     environment:
       - LIBRETRANSLATE_URL=http://libretranslate:5000/translate
       - TARGET_LANG=fr
-      - EXPIRY_SECONDS=3600
+      - EXPIRY_SECONDS=86400
 
 volumes:
   libretranslate_models:
